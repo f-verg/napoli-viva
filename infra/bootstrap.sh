@@ -16,6 +16,11 @@ cd "$(dirname "$0")/.."
 test -f Dockerfile
 az account set --subscription "$AZURE_SUBSCRIPTION_ID"
 gh auth status
+variables="$(gh variable list --repo "$repo" --json name,value)"
+if jq -e 'any(.[]; .name == "AZURE_B1_DEPLOY_ENABLED" and .value == "true")' <<<"$variables" >/dev/null; then
+  echo 'Disable B1 automatic deployment before configuring the S1 connection.' >&2
+  exit 1
+fi
 # Keep automatic deployment disabled until the Azure resources and trust are ready.
 gh variable set AZURE_DEPLOY_ENABLED --repo "$repo" --body false
 az group create -n "$rg" -l "$location" -o none
