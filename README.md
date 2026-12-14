@@ -35,6 +35,46 @@ docker build -t napoli-viva .
 docker run --rm -p 8000:8000 napoli-viva
 ```
 
+### Azure provisioning: single B1 instance
+
+`infra/main.bicep` provisions a dedicated resource group in West Europe, an authenticated Basic container registry, Log Analytics, and an HTTPS-only Linux App Service. The plan uses **one B1 instance**, without staging slots, autoscaling or instance redundancy. The original West Europe estimate was approximately **US$18.14/month** before logging, builds, bandwidth and taxes; verify current pricing. This is separate from the [Standard S1 staging-slot CI/CD setup](infra/README.md). Do not point that workflow at a B1 site.
+
+The templates disable registry admin credentials, FTP and SCM basic authentication, use managed identity for image pulls, and configure `/health` and platform logs. No database or application secrets are needed. Optional GPS, weather and AIS feeds remain disabled or unconfigured. The unchanged Python HTTP server still needs load testing and a review of request limiting before a broad public launch; the deployment is not zone-redundant.
+
+Run the following PowerShell commands from this directory after reviewing the target subscription and resource names. The signed-in principal needs resource deployment permissions and permission to assign the registry-scoped `AcrPull` role. Azure CLI and its Bicep component are required. The default names are derived from the subscription. For an existing installation, use its original `environmentName` and any resource-name overrides in both phases; check the what-if to avoid creating a second installation.
+
+```powershell
+$subscription = '<your-subscription-id>'
+az login --tenant '<your-tenant-id>'
+$imageTag = git rev-parse HEAD
+$parameters = @(
+  "sessionId=$([guid]::NewGuid())"
+  "deployedBy=manual"
+  "createdAt=$((Get-Date).ToUniversalTime().ToString('o'))"
+  "imageTag=$imageTag"
+)
+az deployment sub what-if --subscription $subscription --location westeurope --template-file infra\main.bicep --parameters $parameters deployApplication=false
+if ($LASTEXITCODE -ne 0) { throw 'Registry what-if failed' }
+# Review the changes before creating billable resources.
+$outputs = az deployment sub create --subscription $subscription --name napoli-viva-bootstrap --location westeurope --template-file infra\main.bicep --parameters $parameters deployApplication=false --query properties.outputs --output json
+if ($LASTEXITCODE -ne 0) { throw 'Infrastructure bootstrap failed' }
+$outputs = $outputs | ConvertFrom-Json
+$registry = $outputs.containerRegistryName.value
+az acr build --subscription $subscription --registry $registry --image "napoli-viva:$imageTag" .
+if ($LASTEXITCODE -ne 0) { throw 'Container image build failed' }
+az deployment sub what-if --subscription $subscription --location westeurope --template-file infra\main.bicep --parameters $parameters deployApplication=true
+if ($LASTEXITCODE -ne 0) { throw 'Application what-if failed' }
+# Review the compute resources before continuing.
+az deployment sub create --subscription $subscription --name napoli-viva-app --location westeurope --template-file infra\main.bicep --parameters $parameters deployApplication=true
+if ($LASTEXITCODE -ne 0) { throw 'Application deployment failed' }
+```
+
+Inspect the final deployment's `appUrl` output and request `/health`. The first image pull may need an app restart after the managed identity's new registry role propagates. Log Analytics retains logs for 30 days with a 1 GB/day ingestion cap; this is not a guaranteed billing cap. To remove an installation, first confirm the dedicated group name from `resourceGroupId` in the deployment outputs. Deleting that group removes the app, images and logs:
+
+```powershell
+az group delete --subscription $subscription --name '<confirmed-dedicated-resource-group>'
+```
+
 ## Layers and limitations
 
 - MapLibre GL JS and OpenFreeMap render the real OSM map. The cel-shaded treatment uses flat directional shading and a palette informed by [MM's public-domain photograph of Palazzo Reale](https://commons.wikimedia.org/wiki/File:NapoliPalazzoReale.jpg). Select **Piazza del Plebiscito** to open the first detailed district, where mapped building footprints receive illustrated plaster, tuff and stone textures from zoom 16. Heights use mapped values where available and estimates otherwise. The textures are not surveyed facades, roofs are not independently reconstructed, and unmapped buildings are not invented. Elsewhere, buildings retain flat-shaded extrusions. Optional real terrain uses AWS Terrarium elevation tiles. Landmark markers are illustrations, not architectural 3D meshes.
