@@ -1,10 +1,14 @@
-name: Validate Napoli Viva
-on: [push, pull_request]
+name: Validate and deploy Napoli Viva
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -15,4 +19,62 @@ jobs:
           node-version: '22'
       - run: python -m unittest -v test_server.py
       - run: node --check public/app.js
-      - run: docker build -t napoli-viva .
+      - run: bash -n infra/bootstrap.sh && bash -n infra/deploy.sh
+      - name: Build and smoke-test the release
+        run: |
+          printf '{"commit":"%s"}\n' "$GITHUB_SHA" > public/release.json
+          docker build -t napoli-viva:ci .
+          docker run -d --name smoke -p 127.0.0.1:8000:8000 napoli-viva:ci
+          trap 'docker logs smoke; docker rm -f smoke' EXIT
+          curl --retry 15 --retry-all-errors --retry-delay 2 --max-time 5 -fsS http://127.0.0.1:8000/health | jq -e '.ok == true'
+          curl -fsS http://127.0.0.1:8000/release.json | jq -e --arg sha "$GITHUB_SHA" '.commit == $sha'
+          curl -fsS http://127.0.0.1:8000/ -o /tmp/napoli-index.html
+          grep -q 'Napoli Viva' /tmp/napoli-index.html
+          curl -fsS http://127.0.0.1:8000/app.js -o /tmp/napoli-app.js
+      - name: Package tested image
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.AZURE_DEPLOY_ENABLED == 'true'
+        run: docker save napoli-viva:ci | gzip > /tmp/napoli-image.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.AZURE_DEPLOY_ENABLED == 'true'
+        with:
+          name: napoli-image
+          path: /tmp/napoli-image.tar.gz
+          retention-days: 3
+          compression-level: 0
+          overwrite: true
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.AZURE_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    concurrency:
+      group: napoli-viva-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+      AZURE_WEBAPP_NAME: ${{ vars.AZURE_WEBAPP_NAME }}
+      AZURE_ACR_NAME: ${{ vars.AZURE_ACR_NAME }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate configuration and reject outdated runs
+        run: |
+          set -euo pipefail
+          : "${AZURE_RESOURCE_GROUP:?Set AZURE_RESOURCE_GROUP}"
+          : "${AZURE_WEBAPP_NAME:?Set AZURE_WEBAPP_NAME}"
+          : "${AZURE_ACR_NAME:?Set AZURE_ACR_NAME}"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+      - uses: actions/download-artifact@v4
+        with:
+          name: napoli-image
+          path: /tmp/release
+      - run: docker load -i /tmp/release/napoli-image.tar.gz
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Publish image, stage, promote and verify
+        run: bash infra/deploy.sh
