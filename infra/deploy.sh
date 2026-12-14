@@ -6,24 +6,70 @@ rg="$AZURE_RESOURCE_GROUP"; app="$AZURE_WEBAPP_NAME"; acr="$AZURE_ACR_NAME"
 registry="$(az acr show -n "$acr" --query loginServer -o tsv)"
 image="$registry/napoli-viva:$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 production="$(az webapp show -g "$rg" -n "$app" --query defaultHostName -o tsv)"
-staging="$(az webapp show -g "$rg" -n "$app" --slot staging --query defaultHostName -o tsv)"
-test -n "$production" && test -n "$staging"
-az acr login -n "$acr"
-docker tag napoli-viva:ci "$image"
-docker push "$image"
+test -n "$registry"
+test -n "$production"
+
+publish() {
+  az acr login -n "$acr"
+  docker tag napoli-viva:ci "$image"
+  docker push "$image"
+}
 
 health() { curl --max-time 10 -fsS "https://$1/health" | jq -e '.ok == true' >/dev/null; }
 release() { curl --max-time 10 -fsS "https://$1/release.json?run=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" | jq -er '.commit'; }
 wait_release() {
   local host="$1" expected="$2" attempt
   for ((attempt=1; attempt<=36; attempt++)); do
-    if health "$host" && [[ "$(release "$host" 2>/dev/null || true)" == "$expected" ]] && curl --max-time 10 -fsS "https://$host/" -o /dev/null && curl --max-time 10 -fsS "https://$host/app.js" -o /dev/null; then
+    if health "$host" &&
+      { [[ -z "$expected" ]] || [[ "$(release "$host" 2>/dev/null || true)" == "$expected" ]]; } &&
+      curl --max-time 10 -fsS "https://$host/" -o /dev/null &&
+      curl --max-time 10 -fsS "https://$host/app.js" -o /dev/null; then
       return 0
     fi
     sleep 10
   done
   return 1
 }
+
+configured_image() {
+  az webapp config show -g "$rg" -n "$app" --query linuxFxVersion -o tsv
+}
+
+report_deployed() {
+  printf '### Deployed\nhttps://%s\n\nImage: `%s`\n' "$production" "$image" >> "$GITHUB_STEP_SUMMARY"
+}
+
+if [[ "${AZURE_B1_DEPLOY_ENABLED:-}" == true ]]; then
+  # Capture the previous image before mutating production. The first manual release has no SHA endpoint.
+  previous="$(configured_image)"
+  [[ "$previous" == "DOCKER|$registry/napoli-viva:"* ]] || { echo "::error::Production is not using the expected registry and image."; exit 1; }
+  health "$production" || { echo "::error::Production is unhealthy before deployment; no image was changed."; exit 1; }
+  old_release="$(release "$production" 2>/dev/null || true)"
+  publish
+  test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+  if [[ "$(configured_image)" != "$previous" ]]; then
+    echo "::error::Production image changed during publishing. No update was attempted."
+    exit 1
+  fi
+  requested="DOCKER|$image"
+  if az webapp config set -g "$rg" -n "$app" --linux-fx-version "$requested" -o none && wait_release "$production" "$GITHUB_SHA"; then
+    report_deployed
+    exit 0
+  fi
+  echo "::error::Production did not serve the expected release."
+  if [[ "$(configured_image)" != "$requested" ]]; then
+    echo "::error::Production does not report the requested image. Check the site; no rollback was attempted."
+    exit 1
+  fi
+  az webapp config set -g "$rg" -n "$app" --linux-fx-version "$previous" -o none
+  wait_release "$production" "$old_release" || { echo "::error::Rollback could not be verified."; exit 1; }
+  echo "::warning::Previous production image restored; deployment marked failed."
+  exit 1
+fi
+
+staging="$(az webapp show -g "$rg" -n "$app" --slot staging --query defaultHostName -o tsv)"
+test -n "$staging"
+publish
 old_release="$(release "$production" 2>/dev/null || true)"
 old_healthy=false
 if health "$production"; then old_healthy=true; fi
@@ -39,7 +85,7 @@ if ! az webapp deployment slot swap -g "$rg" -n "$app" --slot staging --target-s
   exit 1
 fi
 if wait_release "$production" "$GITHUB_SHA"; then
-  printf '### Deployed\nhttps://%s\n\nImage: `%s`\n' "$production" "$image" >> "$GITHUB_STEP_SUMMARY"
+  report_deployed
   exit 0
 fi
 echo "::error::Production verification failed after swap."

@@ -1,5 +1,28 @@
 # Azure deployment
 
+## Existing B1 deployment
+
+The [Bicep setup](../README.md#azure-provisioning-single-b1-instance) uses one B1 instance and has no staging slot. Do not run `bootstrap.sh` for this path. To connect an existing B1 site, run the following from the repository with Bash, `az`, `gh`, and `jq` installed and signed in to the intended accounts. The Azure account needs permission to create a federated managed identity and assign roles; the GitHub account needs permission to write repository variables.
+
+```bash
+export AZURE_SUBSCRIPTION_ID='YOUR-SUBSCRIPTION-ID'
+export AZURE_RESOURCE_GROUP='YOUR-EXISTING-RESOURCE-GROUP'
+export AZURE_WEBAPP_NAME='YOUR-EXISTING-B1-APP'
+export AZURE_ACR_NAME='YOUR-EXISTING-REGISTRY'
+bash infra/connect-b1.sh
+```
+
+The connection script does not change the app or enable deployment. It grants the GitHub `main` branch access to push to the selected registry and update the selected site using OIDC, without a client secret. Once the workflow is on `main`, leave `AZURE_DEPLOY_ENABLED` unset or false and opt in:
+
+```bash
+gh variable set AZURE_B1_DEPLOY_ENABLED --repo f-verg/napoli-viva --body true
+gh workflow run ci.yml --repo f-verg/napoli-viva --ref main
+```
+
+Successful CI runs on `main` now push the tested image to ACR and update production directly. The app can restart briefly. The workflow verifies health and the exact Git SHA, then attempts to restore the previous image if verification fails. Keep previous images in ACR for rollback. To pause automatic releases, set `AZURE_B1_DEPLOY_ENABLED=false`; existing Azure resources and the running image stay in place.
+
+## Standard S1 with staging
+
 This directory contains a one-time Azure CLI provisioning script and the deployment script used by GitHub Actions. Azure resources are NOT created by merging the PR. The workflow will run CI normally and skip deployment until `AZURE_DEPLOY_ENABLED=true`. No Azure subscription credentials have been committed.
 
 ## Architecture and cost

@@ -18,8 +18,9 @@ jobs:
         with:
           node-version: '22'
       - run: python -m unittest -v test_server.py
-      - run: node --check public/app.js
-      - run: bash -n infra/bootstrap.sh && bash -n infra/deploy.sh
+      - run: for file in public/*.js; do node --check "$file" || exit; done
+      - run: bash -n infra/bootstrap.sh && bash -n infra/deploy.sh && bash -n infra/connect-b1.sh
+      - run: bash infra/test-deploy-b1.sh
       - name: Build and smoke-test the release
         run: |
           printf '{"commit":"%s"}\n' "$GITHUB_SHA" > public/release.json
@@ -32,10 +33,10 @@ jobs:
           grep -q 'Napoli Viva' /tmp/napoli-index.html
           curl -fsS http://127.0.0.1:8000/app.js -o /tmp/napoli-app.js
       - name: Package tested image
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.AZURE_DEPLOY_ENABLED == 'true'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && (vars.AZURE_B1_DEPLOY_ENABLED == 'true' || vars.AZURE_DEPLOY_ENABLED == 'true')
         run: docker save napoli-viva:ci | gzip > /tmp/napoli-image.tar.gz
       - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.AZURE_DEPLOY_ENABLED == 'true'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && (vars.AZURE_B1_DEPLOY_ENABLED == 'true' || vars.AZURE_DEPLOY_ENABLED == 'true')
         with:
           name: napoli-image
           path: /tmp/napoli-image.tar.gz
@@ -44,7 +45,7 @@ jobs:
           overwrite: true
   deploy:
     needs: test
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.AZURE_DEPLOY_ENABLED == 'true'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && (vars.AZURE_B1_DEPLOY_ENABLED == 'true' || vars.AZURE_DEPLOY_ENABLED == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 35
     concurrency:
@@ -57,6 +58,8 @@ jobs:
       AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
       AZURE_WEBAPP_NAME: ${{ vars.AZURE_WEBAPP_NAME }}
       AZURE_ACR_NAME: ${{ vars.AZURE_ACR_NAME }}
+      AZURE_B1_DEPLOY_ENABLED: ${{ vars.AZURE_B1_DEPLOY_ENABLED }}
+      AZURE_DEPLOY_ENABLED: ${{ vars.AZURE_DEPLOY_ENABLED }}
     steps:
       - uses: actions/checkout@v4
       - name: Validate configuration and reject outdated runs
@@ -65,6 +68,10 @@ jobs:
           : "${AZURE_RESOURCE_GROUP:?Set AZURE_RESOURCE_GROUP}"
           : "${AZURE_WEBAPP_NAME:?Set AZURE_WEBAPP_NAME}"
           : "${AZURE_ACR_NAME:?Set AZURE_ACR_NAME}"
+          if [[ "$AZURE_B1_DEPLOY_ENABLED" == true && "$AZURE_DEPLOY_ENABLED" == true ]]; then
+            echo "::error::Enable only one Azure deployment target."
+            exit 1
+          fi
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
       - uses: actions/download-artifact@v4
         with:
@@ -76,5 +83,5 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Publish image, stage, promote and verify
+      - name: Publish and deploy the tested image
         run: bash infra/deploy.sh
