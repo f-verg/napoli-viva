@@ -19,7 +19,7 @@ jobs:
           node-version: '22'
       - run: python -m unittest -v test_server.py
       - run: node --check public/app.js
-      - run: bash -n infra/bootstrap.sh infra/deploy.sh
+      - run: bash -n infra/bootstrap.sh && bash -n infra/deploy.sh
       - name: Build and smoke-test the release
         run: |
           printf '{"commit":"%s"}\n' "$GITHUB_SHA" > public/release.json
