@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 tmp="$(mktemp -d)"
-trap 'rm -f -- "$tmp/image" "$tmp/updates" "$tmp/summary"; rmdir -- "$tmp"' EXIT
+trap 'rm -f -- "$tmp/image" "$tmp/running" "$tmp/updates" "$tmp/restarts" "$tmp/summary"; rmdir -- "$tmp"' EXIT
 export SIM_DIR="$tmp" GITHUB_STEP_SUMMARY="$tmp/summary"
 export AZURE_RESOURCE_GROUP=rg AZURE_WEBAPP_NAME=app AZURE_ACR_NAME=registry AZURE_B1_DEPLOY_ENABLED=true
 export GITHUB_SHA=next GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=1
@@ -18,6 +18,10 @@ az() {
       printf '%s\n' "$2" >> "$SIM_DIR/updates"
       printf '%s\n' "$2" > "$SIM_DIR/image"
       ;;
+    'webapp restart -g')
+      cat "$SIM_DIR/image" >> "$SIM_DIR/restarts"
+      cp "$SIM_DIR/image" "$SIM_DIR/running"
+      ;;
     *) echo "Unexpected Azure command: $*" >&2; return 1 ;;
   esac
 }
@@ -25,7 +29,7 @@ curl() {
   case "$*" in
     */health) echo '{"ok":true}' ;;
     */release.json*)
-      if [[ "$(cat "$SIM_DIR/image")" == "$PREVIOUS" ]]; then
+      if [[ "$(cat "$SIM_DIR/running")" == "$PREVIOUS" ]]; then
         echo '{"commit":"old"}'
       elif [[ "$SCENARIO" == success ]]; then
         echo '{"commit":"next"}'
@@ -42,15 +46,19 @@ export -f az curl docker git sleep
 
 run() {
   printf '%s\n' "$PREVIOUS" > "$SIM_DIR/image"
+  printf '%s\n' "$PREVIOUS" > "$SIM_DIR/running"
   : > "$SIM_DIR/updates"
+  : > "$SIM_DIR/restarts"
   SCENARIO="$1" bash infra/deploy.sh
 }
 
 run success
 [[ "$(cat "$SIM_DIR/updates")" == "$REQUESTED" ]]
+[[ "$(cat "$SIM_DIR/restarts")" == "$REQUESTED" ]]
 if run rollback; then
   echo 'A mismatched production SHA must fail the deployment' >&2
   exit 1
 fi
 [[ "$(cat "$SIM_DIR/updates")" == "$REQUESTED"$'\n'"$PREVIOUS" ]]
-[[ "$(cat "$SIM_DIR/image")" == "$PREVIOUS" ]]
+[[ "$(cat "$SIM_DIR/restarts")" == "$REQUESTED"$'\n'"$PREVIOUS" ]]
+[[ "$(cat "$SIM_DIR/running")" == "$PREVIOUS" ]]

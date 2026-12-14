@@ -19,7 +19,7 @@ gh variable set AZURE_B1_DEPLOY_ENABLED --repo f-verg/napoli-viva --body true
 gh workflow run ci.yml --repo f-verg/napoli-viva --ref main
 ```
 
-Successful CI runs on `main` now push the tested image to ACR and update production directly. The app can restart briefly. The workflow verifies health and the exact Git SHA, then attempts to restore the previous image if verification fails. Keep previous images in ACR for rollback. To pause automatic releases, set `AZURE_B1_DEPLOY_ENABLED=false`; existing Azure resources and the running image stay in place.
+Successful CI runs on `main` now push the tested image to ACR, update production directly, and restart the B1 worker to load it. This can briefly interrupt the app. The workflow verifies health and the exact Git SHA, then attempts to restore the previous image and restart if verification fails. Keep previous images in ACR for rollback. To pause automatic releases, set `AZURE_B1_DEPLOY_ENABLED=false`; existing Azure resources and the running image stay in place.
 
 ## Standard S1 with staging
 

@@ -35,6 +35,11 @@ configured_image() {
   az webapp config show -g "$rg" -n "$app" --query linuxFxVersion -o tsv
 }
 
+activate_b1_image() {
+  az webapp config set -g "$rg" -n "$app" --linux-fx-version "$1" -o none &&
+    az webapp restart -g "$rg" -n "$app" -o none
+}
+
 report_deployed() {
   printf '### Deployed\nhttps://%s\n\nImage: `%s`\n' "$production" "$image" >> "$GITHUB_STEP_SUMMARY"
 }
@@ -52,7 +57,8 @@ if [[ "${AZURE_B1_DEPLOY_ENABLED:-}" == true ]]; then
     exit 1
   fi
   requested="DOCKER|$image"
-  if az webapp config set -g "$rg" -n "$app" --linux-fx-version "$requested" -o none && wait_release "$production" "$GITHUB_SHA"; then
+  # Saving the new image can leave the B1 worker serving the old container.
+  if activate_b1_image "$requested" && wait_release "$production" "$GITHUB_SHA"; then
     report_deployed
     exit 0
   fi
@@ -61,7 +67,7 @@ if [[ "${AZURE_B1_DEPLOY_ENABLED:-}" == true ]]; then
     echo "::error::Production does not report the requested image. Check the site; no rollback was attempted."
     exit 1
   fi
-  az webapp config set -g "$rg" -n "$app" --linux-fx-version "$previous" -o none
+  activate_b1_image "$previous"
   wait_release "$production" "$old_release" || { echo "::error::Rollback could not be verified."; exit 1; }
   echo "::warning::Previous production image restored; deployment marked failed."
   exit 1
