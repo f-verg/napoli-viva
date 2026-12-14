@@ -9,7 +9,6 @@ repo=f-verg/napoli-viva
 rg="$AZURE_RESOURCE_GROUP"; app="$AZURE_WEBAPP_NAME"; acr="$AZURE_ACR_NAME"
 identity=napoli-viva-b1-github
 issuer=https://token.actions.githubusercontent.com
-subject="repo:$repo:ref:refs/heads/main"
 audience=api://AzureADTokenExchange
 
 azs() { az "$@" --subscription "$AZURE_SUBSCRIPTION_ID"; }
@@ -18,6 +17,13 @@ if jq -e 'any(.[]; (.name == "AZURE_DEPLOY_ENABLED" or .name == "AZURE_B1_DEPLOY
   echo 'Disable automatic deployment before changing its connection.' >&2
   exit 1
 fi
+oidc="$(gh api "repos/$repo/actions/oidc/customization/sub")"
+subject="$(jq -er --arg legacy "repo:$repo" '
+  if .use_default != true then error("Expected GitHub default OIDC subject settings")
+  elif (.sub_claim_prefix // "") != "" then .sub_claim_prefix
+  elif .use_immutable_subject == true then error("Missing immutable GitHub OIDC subject prefix")
+  else $legacy end | . + ":ref:refs/heads/main"
+' <<<"$oidc")"
 
 site="$(azs webapp show -g "$rg" -n "$app" -o json)"
 app_id="$(jq -er .id <<<"$site")"
@@ -40,7 +46,7 @@ credentials="$(azs identity federated-credential list -g "$rg" --identity-name "
 if jq -e 'any(.[]; .name == "github-main")' <<<"$credentials" >/dev/null; then
   jq -e --arg issuer "$issuer" --arg subject "$subject" --arg audience "$audience" \
     'any(.[]; .name == "github-main" and .issuer == $issuer and .subject == $subject and .audiences == [$audience])' \
-    <<<"$credentials" >/dev/null || { echo 'Existing GitHub federation does not match the main branch.' >&2; exit 1; }
+    <<<"$credentials" >/dev/null || { echo 'Existing GitHub federation does not match the current main-branch subject. Review and update it before enabling deployment.' >&2; exit 1; }
 else
   azs identity federated-credential create -g "$rg" --identity-name "$identity" -n github-main \
     --issuer "$issuer" --subject "$subject" --audiences "$audience" -o none

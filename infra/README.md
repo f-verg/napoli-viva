@@ -12,7 +12,7 @@ export AZURE_ACR_NAME='YOUR-EXISTING-REGISTRY'
 bash infra/connect-b1.sh
 ```
 
-The connection script does not change the app or enable deployment. It grants the GitHub `main` branch access to push to the selected registry and update the selected site using OIDC, without a client secret. Once the workflow is on `main`, leave `AZURE_DEPLOY_ENABLED` unset or false and opt in:
+The connection script does not change the app or enable deployment. It grants the GitHub `main` branch access to push to the selected registry and update the selected site using OIDC, without a client secret. It reads the repository's OIDC subject configuration so Azure trusts the exact subject, including immutable GitHub IDs where enabled. If Azure login reports `AADSTS700213`, compare the failed job's issuer, subject and audience with the Azure federated credential before retrying. Once the workflow is on `main`, leave `AZURE_DEPLOY_ENABLED` unset or false and opt in:
 
 ```bash
 gh variable set AZURE_B1_DEPLOY_ENABLED --repo f-verg/napoli-viva --body true
